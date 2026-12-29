@@ -23,7 +23,9 @@ jobs:
 
       - name: Extract Abhishek AI ZIP
         run: |
-          if [ -f "Abhishek-AI-ScreenControl-v6.zip" ]; then
+          if [ -f "Abhishek-AI-Bubble-v7.zip" ]; then
+            ZIP_FILE="Abhishek-AI-Bubble-v7.zip"
+          elif [ -f "Abhishek-AI-ScreenControl-v6.zip" ]; then
             ZIP_FILE="Abhishek-AI-ScreenControl-v6.zip"
           else
             ZIP_FILE="$(find . -maxdepth 1 -type f -name '*.zip' | head -n 1)"
