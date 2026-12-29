@@ -23,8 +23,12 @@ jobs:
 
       - name: Extract Abhishek AI ZIP
         run: |
-          if [ -f "Abhishek-AI-All-Fixed.zip" ]; then
-            ZIP_FILE="Abhishek-AI-All-Fixed.zip"
+          if [ -f "Abhishek-AI-Voice-v4.zip" ]; then
+            ZIP_FILE="Abhishek-AI-Voice-v4.zip"
+          elif [ -f "Abhishek-AI-All-Fixed-v4.zip" ]; then
+            ZIP_FILE="Abhishek-AI-All-Fixed-v4.zip"
+          elif [ -f "Abhishek-AI-All-Fixed-v3.zip" ]; then
+            ZIP_FILE="Abhishek-AI-All-Fixed-v3.zip"
           else
             ZIP_FILE="$(find . -maxdepth 1 -type f -name '*.zip' | head -n 1)"
           fi
@@ -88,10 +92,15 @@ jobs:
 
           import android.app.Activity;
           import android.content.Intent;
+          import android.graphics.Color;
+          import android.media.AudioAttributes;
+          import android.os.Build;
           import android.os.Bundle;
           import android.speech.RecognizerIntent;
           import android.speech.tts.TextToSpeech;
           import android.speech.tts.UtteranceProgressListener;
+          import android.speech.tts.Voice;
+          import android.view.View;
           import android.webkit.JavascriptInterface;
           import android.webkit.WebView;
 
@@ -100,10 +109,12 @@ jobs:
 
           import com.getcapacitor.BridgeActivity;
 
+          import org.json.JSONArray;
           import org.json.JSONObject;
 
           import java.util.ArrayList;
           import java.util.Locale;
+          import java.util.Set;
 
           public class MainActivity extends BridgeActivity {
               private TextToSpeech tts;
@@ -147,13 +158,118 @@ jobs:
                   }
               }
 
+              private Voice pickBestVoice(Locale target, String preferredName) {
+                  try {
+                      if (tts == null) return null;
+                      Set<Voice> voices = tts.getVoices();
+                      if (voices == null || voices.isEmpty()) return null;
+
+                      if (preferredName != null && !preferredName.trim().isEmpty()) {
+                          for (Voice v : voices) {
+                              if (v != null && preferredName.equals(v.getName())) {
+                                  return v;
+                              }
+                          }
+                      }
+
+                      String targetLang = target.getLanguage().toLowerCase(Locale.ROOT);
+                      String targetCountry = target.getCountry().toUpperCase(Locale.ROOT);
+                      Voice best = null;
+                      int bestScore = Integer.MIN_VALUE;
+
+                      for (Voice v : voices) {
+                          if (v == null || v.getLocale() == null) continue;
+                          Set<String> features = v.getFeatures();
+                          if (features != null && features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)) {
+                              continue;
+                          }
+                          String vLang = v.getLocale().getLanguage().toLowerCase(Locale.ROOT);
+                          String vCountry = v.getLocale().getCountry().toUpperCase(Locale.ROOT);
+                          if (!vLang.equals(targetLang) && !vLang.equals("en")) {
+                              continue;
+                          }
+
+                          int score = 0;
+                          if (vLang.equals(targetLang)) score += 200;
+                          if (vLang.equals(targetLang) && vCountry.equals(targetCountry)) score += 120;
+                          if (vLang.equals("en") && (vCountry.equals("IN") || vCountry.equals("GB"))) score += 60;
+
+                          // Strongly prefer higher-quality neural/natural voices over default robotic voices.
+                          score += v.getQuality(); // ~100..500
+                          String n = v.getName().toLowerCase(Locale.ROOT);
+                          if (v.isNetworkConnectionRequired()) score += 45;
+                          if (n.contains("network") || n.contains("neural") || n.contains("wavenet")) score += 60;
+                          if (n.contains("espeak") || n.contains("pico")) score -= 400;
+                          if (n.contains("-ind") || n.contains("-enm") || n.contains("-ene") || n.contains("-eng")) score += 25;
+
+                          if (score > bestScore) {
+                              bestScore = score;
+                              best = v;
+                          }
+                      }
+                      return best;
+                  } catch (Exception ignored) {
+                      return null;
+                  }
+              }
+
+              private void speakInternal(String text, float rate, float pitch, String langTag, String voiceName, String id) {
+                  runOnUiThread(() -> {
+                      if (tts == null || !ttsReady || text == null || text.trim().isEmpty()) {
+                          notifyTtsDone(id);
+                          return;
+                      }
+                      try {
+                          Locale locale = (langTag != null && !langTag.isEmpty())
+                              ? Locale.forLanguageTag(langTag)
+                              : Locale.forLanguageTag("en-IN");
+
+                          Voice selected = pickBestVoice(locale, voiceName);
+                          if (selected != null) {
+                              tts.setVoice(selected);
+                          } else {
+                              int langResult = tts.setLanguage(locale);
+                              if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                                  tts.setLanguage(Locale.getDefault());
+                              }
+                          }
+
+                          // Smooth, relaxed, warm tuning (defaults: rate=0.90, pitch=0.88).
+                          float safeRate = Math.max(0.65f, Math.min(1.40f, rate));
+                          float safePitch = Math.max(0.65f, Math.min(1.30f, pitch));
+                          tts.setSpeechRate(safeRate);
+                          tts.setPitch(safePitch);
+                          tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id);
+                      } catch (Exception e) {
+                          notifyTtsDone(id);
+                      }
+                  });
+              }
+
               @Override
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
+                  try {
+                      getWindow().setStatusBarColor(Color.WHITE);
+                      getWindow().getDecorView().setBackgroundColor(Color.WHITE);
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                          int flags = getWindow().getDecorView().getSystemUiVisibility();
+                          getWindow().getDecorView().setSystemUiVisibility(flags | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+                      }
+                  } catch (Exception ignored) {}
+
                   attachVoiceBridge();
                   tts = new TextToSpeech(this, status -> {
                       if (status == TextToSpeech.SUCCESS) {
                           ttsReady = true;
+                          try {
+                              AudioAttributes attrs = new AudioAttributes.Builder()
+                                  .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                                  .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                  .build();
+                              tts.setAudioAttributes(attrs);
+                          } catch (Exception ignored) {}
+
                           tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                               @Override
                               public void onStart(String utteranceId) {}
@@ -210,27 +326,41 @@ jobs:
                   }
 
                   @JavascriptInterface
-                  public void speak(String text, float rate, String langTag, String id) {
-                      runOnUiThread(() -> {
-                          if (tts == null || !ttsReady || text == null || text.trim().isEmpty()) {
-                              notifyTtsDone(id);
-                              return;
-                          }
-                          try {
-                              Locale locale = (langTag != null && !langTag.isEmpty())
-                                  ? Locale.forLanguageTag(langTag)
-                                  : Locale.forLanguageTag("en-IN");
-                              int langResult = tts.setLanguage(locale);
-                              if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
-                                  tts.setLanguage(Locale.getDefault());
+                  public String getVoicesJson() {
+                      JSONArray arr = new JSONArray();
+                      try {
+                          if (tts != null && ttsReady) {
+                              Set<Voice> voices = tts.getVoices();
+                              if (voices != null) {
+                                  for (Voice v : voices) {
+                                      if (v == null || v.getLocale() == null) continue;
+                                      Set<String> features = v.getFeatures();
+                                      if (features != null && features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)) {
+                                          continue;
+                                      }
+                                      JSONObject o = new JSONObject();
+                                      o.put("name", v.getName());
+                                      o.put("locale", v.getLocale().toLanguageTag());
+                                      o.put("quality", v.getQuality());
+                                      o.put("network", v.isNetworkConnectionRequired());
+                                      arr.put(o);
+                                  }
                               }
-                              float safeRate = Math.max(0.5f, Math.min(2.0f, rate));
-                              tts.setSpeechRate(safeRate);
-                              tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id);
-                          } catch (Exception e) {
-                              notifyTtsDone(id);
                           }
-                      });
+                      } catch (Exception ignored) {}
+                      return arr.toString();
+                  }
+
+                  // Backwards-compatible 4-arg method.
+                  @JavascriptInterface
+                  public void speak(String text, float rate, String langTag, String id) {
+                      speakInternal(text, rate, 0.88f, langTag, "", id);
+                  }
+
+                  // Upgraded calm method with pitch + voice selector + smart HD auto-picker.
+                  @JavascriptInterface
+                  public void speakCalm(String text, float rate, float pitch, String langTag, String voiceName, String id) {
+                      speakInternal(text, rate, pitch, langTag, voiceName, id);
                   }
 
                   @JavascriptInterface
@@ -265,7 +395,7 @@ jobs:
           '''
           with open(main_java, "w", encoding="utf-8") as f:
               f.write(java_code)
-          print("Patched AndroidManifest.xml and MainActivity.java successfully.")
+          print("Patched AndroidManifest.xml and calm MainActivity.java successfully.")
           PY
           npx cap sync android
 
